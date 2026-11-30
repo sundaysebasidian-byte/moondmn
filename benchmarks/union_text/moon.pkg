@@ -1,0 +1,7 @@
+import {
+  "sundaysebasidian-byte/moondmn/feel/builtins",
+  "sundaysebasidian-byte/moondmn/feel/types",
+  "moonbitlang/core/bench",
+}
+
+pkgtype(kind: "executable")

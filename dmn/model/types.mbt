@@ -387,7 +387,7 @@ fn decode_inputs(
       (node.name != "inputData" && node.name != "decision") {
       continue
     }
-    let name = node.attr("name")
+    let name = drg_name(node)
     if out.get(name) is Some(value) && node.child("variable") is Some(variable) {
       out[name] = decode_declared(model, variable, value, 0, true)
     }

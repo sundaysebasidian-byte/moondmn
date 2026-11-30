@@ -3,51 +3,92 @@
 pub fn lint(model : Model) -> Json {
   let findings = []
   for name, decision in model.decisions {
-    let requirements = decision.all("informationRequirement")
-    requirements.append(decision.all("knowledgeRequirement"))
-    for req in requirements {
-      for reference in req.children {
-        if !is_requirement_reference(req, reference) {
-          continue
-        }
-        let href = reference.attr("href")
-        let valid = try {
-          if href.has_prefix("#") ||
-            href.has_prefix(model.root.attr("namespace") + "#") {
-            let target = href_id(model, href)
-            check_requirement_target(model, reference, target)
-            true
-          } else {
-            model.imports.any(pair => {
-              if href.has_prefix(pair.1.root.attr("namespace") + "#") {
-                let target = href_id(pair.1, href)
-                check_requirement_target(pair.1, reference, target)
-                true
-              } else {
-                false
-              }
-            })
-          }
-        } catch {
-          _ => false
-        }
-        if !valid {
+    lint_requirements(model, name, decision, findings)
+    let expr = expression(decision) catch {
+      _ => {
+        findings.push(
+          finding(
+            "E_DMN_EXPRESSION", name, "decision has no supported expression", decision,
+          ),
+        )
+        continue
+      }
+    }
+    if expr.name == "decisionTable" {
+      let policy = expr.attr("hitPolicy")
+      let aggregation = expr.attr("aggregation")
+      let collect = is_collect_policy(policy)
+      let inputs = expr.all("input")
+      let output_nodes = expr.all("output")
+      if policy != "" && !is_hit_policy(policy) {
+        findings.push(
+          finding(
+            "E_HIT_POLICY_UNSUPPORTED",
+            name,
+            "unsupported hit policy: " + policy,
+            expr,
+          ),
+        )
+      }
+      if collect && aggregation != "" && !is_table_aggregation(aggregation) {
+        findings.push(
+          finding(
+            "E_TABLE_AGGREGATION",
+            name,
+            "unsupported Collect aggregation: " + aggregation,
+            expr,
+          ),
+        )
+      } else if collect &&
+        (aggregation != "" || policy != "COLLECT") &&
+        output_nodes.length() != 1 {
+        findings.push(
+          finding(
+            "E_TABLE_AGGREGATION", name, "aggregation requires exactly one output column",
+            expr,
+          ),
+        )
+      }
+      if output_nodes.is_empty() {
+        findings.push(finding("E_TABLE_SHAPE", name, "no output columns", expr))
+      }
+      let output_names : Map[String, Bool] = Map([])
+      for output in output_nodes {
+        let key = output_name(output)
+        if output_names.contains(key) {
           findings.push(
             finding(
-              "E_REFERENCE",
+              "E_TABLE_SHAPE",
               name,
-              "undefined reference " + href,
-              reference,
+              "duplicate output name: " + key,
+              output,
             ),
           )
         }
+        output_names[key] = true
+        lint_table_languages(
+          model,
+          name,
+          output,
+          ["outputValues", "defaultOutputEntry"],
+          findings,
+        )
       }
-    }
-    let expr = expression(decision) catch { _ => continue }
-    if expr.name == "decisionTable" {
-      let policy = expr.attr("hitPolicy")
-      if expr.attr("aggregation") != "" &&
-        !["COLLECT", "C+", "C<", "C>", "C#"].contains(policy) {
+      for input in inputs {
+        if input.child("inputExpression") is None {
+          findings.push(
+            finding("E_TABLE_SHAPE", name, "missing inputExpression", input),
+          )
+        }
+        lint_table_languages(
+          model,
+          name,
+          input,
+          ["inputExpression", "inputValues"],
+          findings,
+        )
+      }
+      if aggregation != "" && !collect {
         findings.push(
           finding(
             "W_IGNORED_AGGREGATION", name, "aggregation applies only to Collect policies",
@@ -56,11 +97,20 @@ pub fn lint(model : Model) -> Json {
         )
       }
       let signatures = Map([])
-      let columns = expr.all("input").length()
-      let outputs = expr.all("output").length()
+      let columns = inputs.length()
+      let outputs = output_nodes.length()
       let mut wildcard = false
       for rule in expr.all("rule") {
         let cells = rule.all("inputEntry")
+        let output_entries = rule.all("outputEntry")
+        if cells.length() != columns || output_entries.length() != outputs {
+          findings.push(
+            finding("E_TABLE_SHAPE", name, "rule column count mismatch", rule),
+          )
+        }
+        for entry in output_entries {
+          lint_table_language(model, name, entry, findings)
+        }
         let tests = cells.map(n => n.content("text"))
         let supported = cells
           .iter()
@@ -87,8 +137,8 @@ pub fn lint(model : Model) -> Json {
         if supported &&
           outputs > 0 &&
           tests.length() == columns &&
-          rule.all("outputEntry").length() == outputs &&
-          tests.iter().all(t => t == "-" || t == "") {
+          output_entries.length() == outputs &&
+          tests.iter().all(whitespace_wildcard) {
           wildcard = true
         }
       }
@@ -102,7 +152,89 @@ pub fn lint(model : Model) -> Json {
       }
     }
   }
+  for name, bkm in model.bkms {
+    lint_requirements(model, name, bkm, findings)
+  }
   Json::array(findings)
+}
+
+///|
+fn whitespace_wildcard(predicate : String) -> Bool {
+  let source = @lexer.normalize_name_spaces(predicate)
+  source.is_empty() || source == "-"
+}
+
+///|
+fn lint_table_language(
+  model : Model,
+  decision : String,
+  cell : @xml.Node,
+  findings : Array[Json],
+) -> Unit {
+  if !lint_feel_language(model, cell) {
+    findings.push(
+      finding("E_LANGUAGE", decision, "non-FEEL " + cell.name, cell),
+    )
+  }
+}
+
+///|
+fn lint_table_languages(
+  model : Model,
+  decision : String,
+  node : @xml.Node,
+  children : Array[String],
+  findings : Array[Json],
+) -> Unit {
+  for kind in children {
+    if node.child(kind) is Some(cell) {
+      lint_table_language(model, decision, cell, findings)
+    }
+  }
+}
+
+///|
+fn lint_requirements(
+  model : Model,
+  name : String,
+  element : @xml.Node,
+  findings : Array[Json],
+) -> Unit {
+  let requirements = element.all("informationRequirement")
+  requirements.append(element.all("knowledgeRequirement"))
+  for req in requirements {
+    for reference in req.children {
+      if !is_requirement_reference(req, reference) {
+        continue
+      }
+      let href = reference.attr("href")
+      let valid = try {
+        if href.has_prefix("#") ||
+          href.has_prefix(model.root.attr("namespace") + "#") {
+          let target = href_id(model, href)
+          check_requirement_target(model, reference, target)
+          true
+        } else {
+          model.imports.any(pair => {
+            if href.has_prefix(pair.1.root.attr("namespace") + "#") {
+              let target = href_id(pair.1, href)
+              check_requirement_target(pair.1, reference, target)
+              true
+            } else {
+              false
+            }
+          })
+        }
+      } catch {
+        _ => false
+      }
+      if !valid {
+        findings.push(
+          finding("E_REFERENCE", name, "undefined reference " + href, reference),
+        )
+      }
+    }
+  }
 }
 
 ///|

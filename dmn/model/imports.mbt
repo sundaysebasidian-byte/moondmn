@@ -17,7 +17,7 @@ fn collect_import_inputs(
 ) -> Unit {
   let ns = model.root.attr("namespace")
   let merged = match shared.get(ns) {
-    Some(Context(c)) => c
+    Some(Context(c)) => c.copy()
     _ => Map([])
   }
   for k, v in inputs {
@@ -96,8 +96,7 @@ fn import_scope(
 ) -> Unit raise @types.EngineError {
   for (qualifier, child) in model.imports {
     let scope = imported_inputs(child, qualifier, inputs)
-    for node in child.root.all("inputData") {
-      let name = node.attr("name")
+    for name, node in child.input_nodes {
       if import_visible(model, qualifier, child, name) &&
         scope.get(name) is Some(v) {
         bind_import(ctx, qualifier, name, coerce_variable(child, node, v))
@@ -141,15 +140,7 @@ fn imported_requirement(
     let value = match reference.name {
       "requiredInput" =>
         match scope.get(name) {
-          Some(v) => {
-            let mut value = v
-            for node in child.root.all("inputData") {
-              if node.attr("name") == name {
-                value = coerce_variable(child, node, v)
-              }
-            }
-            value
-          }
+          Some(v) => coerce_variable(child, child.input_nodes[name], v)
           None =>
             raise @types.Failure(
               "E_INPUT_MISSING",
