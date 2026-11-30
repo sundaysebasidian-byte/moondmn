@@ -22,11 +22,11 @@ English: MoonDMN is a cross-platform business decision runtime written in MoonBi
 
 | 面 | 对应 | 说明 |
 | --- | --- | --- |
-| 当前源码 | 0.4.1 | 模块声明的版本；Mooncakes 的实际上架状态见版本列表 |
+| 当前源码 | 0.4.2 | 模块声明的版本；Mooncakes 的实际上架状态见版本列表 |
 | Mooncakes | [版本列表](https://mooncakes.io/docs/sundaysebasidian-byte/moondmn) | 以注册表显示为准；包内容固定，不随 main 变化 |
 | Pages | 最近一次推送到 main 的构建 | [`pages.yml`](.github/workflows/pages.yml) 每次推送到 main 会重新构建；不代表 Mooncakes 已发布 |
 
-发布标签、Mooncakes 包和 Pages 是三个不同对象。固定标签 [`v0.4.0`](https://github.com/sundaysebasidian-byte/moondmn/tree/v0.4.0) 对应 0.4.0 的发布源码；下方接入步骤从公开注册表下载 0.4.1。本文的[复审验收](docs/review-acceptance.md)在含该说明和配套测试的源码树执行，不要求历史发布标签或线上页面包含新增测试。
+发布标签、Mooncakes 包和 Pages 是三个不同对象。固定标签 [`v0.4.0`](https://github.com/sundaysebasidian-byte/moondmn/tree/v0.4.0) 对应 0.4.0 的发布源码；下方接入步骤从公开注册表安装最新可用版本。本文的[复审验收](docs/review-acceptance.md)在含该说明和配套测试的源码树执行，不要求历史发布标签或线上页面包含新增测试。
 
 ## 适用场景
 
@@ -75,7 +75,7 @@ moon build
 在已有 MoonBit 模块中安装：
 
 ```bash
-moon add sundaysebasidian-byte/moondmn@0.4.1
+moon add sundaysebasidian-byte/moondmn
 ```
 
 从源码构建并运行 CLI：

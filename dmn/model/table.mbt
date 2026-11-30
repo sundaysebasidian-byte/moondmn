@@ -146,9 +146,9 @@ fn aggregate(
 ///|
 // Numbers consisting of at most nine ASCII digits lex independently of
 // scope. Prepare only this error-free subset; all other rules remain lazy.
-fn collect_integer_table_tests(
+fn collect_integer_table_literals(
   node : @xml.Node,
-  parsed : Map[String, @parser.Test],
+  parsed : Map[String, @types.Decimal],
 ) -> Unit {
   if parsed.length() >= 256 {
     return
@@ -173,9 +173,7 @@ fn collect_integer_table_tests(
             number = number * 10 + ch.to_int() - '0'.to_int()
           }
           if valid {
-            parsed[source] = @parser.ExprTest(
-              @parser.Lit(Number(@types.decimal_int(number))),
-            )
+            parsed[source] = @types.decimal_int(number)
           }
         }
       }
@@ -183,8 +181,33 @@ fn collect_integer_table_tests(
   }
   for child in node.children {
     if child.uri == node.uri {
-      collect_integer_table_tests(child, parsed)
+      collect_integer_table_literals(child, parsed)
     }
+  }
+}
+
+///|
+fn is_collect_policy(policy : String) -> Bool {
+  match policy {
+    "COLLECT" | "C+" | "C<" | "C>" | "C#" => true
+    _ => false
+  }
+}
+
+///|
+fn is_hit_policy(policy : String) -> Bool {
+  match policy {
+    "UNIQUE" | "ANY" | "FIRST" | "PRIORITY" | "RULE ORDER" | "OUTPUT ORDER" =>
+      true
+    _ => is_collect_policy(policy)
+  }
+}
+
+///|
+fn is_table_aggregation(aggregation : String) -> Bool {
+  match aggregation {
+    "SUM" | "COUNT" | "MIN" | "MAX" | "C+" | "C<" | "C>" => true
+    _ => false
   }
 }
 
@@ -199,32 +222,23 @@ fn table(
   } else {
     node.attr("hitPolicy")
   }
-  let collect = policy == "COLLECT" ||
-    policy == "C+" ||
-    policy == "C<" ||
-    policy == "C>" ||
-    policy == "C#"
-  if !(collect ||
-    ["UNIQUE", "ANY", "FIRST", "PRIORITY", "RULE ORDER", "OUTPUT ORDER"].contains(
-      policy,
-    )) {
+  let collect = is_collect_policy(policy)
+  if !is_hit_policy(policy) {
     raise @types.fail("E_HIT_POLICY_UNSUPPORTED", policy)
   }
   let aggregation = node.attr("aggregation")
-  if collect &&
-    aggregation != "" &&
-    !["SUM", "COUNT", "MIN", "MAX", "C+", "C<", "C>"].contains(aggregation) {
+  if collect && aggregation != "" && !is_table_aggregation(aggregation) {
     raise @types.fail("E_TABLE_AGGREGATION", aggregation)
   }
   let inputs = node.all("input")
   let outputs = node.all("output")
+  let output_names = outputs.map(output_name)
   if outputs.is_empty() {
     raise @types.fail("E_TABLE_SHAPE", "no output columns")
   }
   if outputs.length() > 1 {
     let names : Map[String, Bool] = Map([])
-    for output in outputs {
-      let name = output_name(output)
+    for name in output_names {
       if names.contains(name) {
         raise @types.fail("E_TABLE_SHAPE", "duplicate output name: " + name)
       }
@@ -257,13 +271,10 @@ fn table(
     for i, test_node in tests {
       require_feel_language(model, test_node)
       let source = test_node.content("text")
-      let hit = match model.integer_table_tests.get(source) {
-        Some(prepared) =>
-          @eval.test_matches(
-            prepared,
-            values[i],
-            scope_with(ctx, "?", values[i]),
-          )
+      let hit = match model.integer_table_literals.get(source) {
+        // A bare integer has no free names. Preserve numeric FEEL equality
+        // without copying the entire decision context for every visited cell.
+        Some(literal) => values[i] is Number(actual) && actual == literal
         None => @eval.unary_test(source, values[i], ctx)
       }
       if !hit {
@@ -282,7 +293,7 @@ fn table(
           raise @types.fail("E_OUTPUT_VALUES", "output violates allowed values")
         }
       }
-      row[output_name(outputs[i])] = v
+      row[output_names[i]] = v
     }
     matches.push(row)
     if policy == "FIRST" {

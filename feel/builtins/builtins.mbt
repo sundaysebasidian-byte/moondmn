@@ -142,6 +142,15 @@ let builtin_names : Array[String] = [
 ]
 
 ///|
+let builtin_name_set : Map[String, Unit] = {
+  let names = Map([])
+  for name in builtin_names {
+    names[name] = ()
+  }
+  names
+}
+
+///|
 let lexical_names : Array[String] = {
   let out = builtin_names.copy()
   for name in builtin_names {
@@ -169,7 +178,7 @@ pub fn lexer_names() -> Array[String] {
 ///|
 /// Test membership in the supported builtin name vocabulary.
 pub fn has(name : String) -> Bool {
-  builtin_names.contains(name)
+  builtin_name_set.contains(name)
 }
 
 ///|
@@ -994,7 +1003,7 @@ fn dispatch(
       arity(name, xs, 3, 3)
       let items = match xs[0] {
         Null => raise err("E_TYPE", "list replace requires a list")
-        List(inner) => inner.copy()
+        List(inner) => inner
         single => [single]
       }
       match xs[1] {
@@ -1004,12 +1013,14 @@ fn dispatch(
               "E_ARITY", "list replace match function requires two parameters",
             )
           }
-          let out = []
-          for item in items {
+          // The predicate may be a host callback. Keep the original
+          // snapshot while using it as the output, instead of allocating two arrays.
+          let out = items.copy()
+          for i, item in out {
             let hit = call_function(f, [item, xs[2]])
             match hit {
-              Boolean(true) => out.push(xs[2])
-              Boolean(false) => out.push(item)
+              Boolean(true) => out[i] = xs[2]
+              Boolean(false) => ()
               _ =>
                 raise err(
                   "E_TYPE", "list replace match function must return a boolean",
@@ -1026,8 +1037,9 @@ fn dispatch(
           if n == 0 || at < 0 || at >= items.length() {
             raise err("E_RANGE", "list replace position out of range")
           }
-          items[at] = xs[2]
-          List(items)
+          let out = items.copy()
+          out[at] = xs[2]
+          List(out)
         }
         _ => raise err("E_TYPE", "list replace position must be a number")
       }
@@ -1050,10 +1062,21 @@ fn dispatch(
     "union" => {
       arity(name, xs, 1, -1)
       let out = []
+      let seen_text : Map[String, Unit] = Map([])
+      let seen_other = []
       for x in xs {
         for item in list(x, name) {
-          if !contains_value(out, item) {
-            out.push(item)
+          match item {
+            Text(value) =>
+              if !seen_text.contains(value) {
+                seen_text[value] = ()
+                out.push(item)
+              }
+            _ =>
+              if !contains_value(seen_other, item) {
+                seen_other.push(item)
+                out.push(item)
+              }
           }
         }
       }

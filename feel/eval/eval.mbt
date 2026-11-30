@@ -217,9 +217,10 @@ fn evaluate_inner(
           let out = []
           let needs_prefix = !prefix_free(body)
           for env in envs {
-            let scope = env.copy()
-            if needs_prefix {
-              scope["partial"] = List(out.copy())
+            let scope = if needs_prefix {
+              scope_with(env, "partial", List(out.copy()))
+            } else {
+              env
             }
             out.push(evaluate_inner(body, scope, depth=depth + 1))
           }
@@ -352,60 +353,45 @@ fn invoke(
   f : @types.FunctionValue,
   args : Array[(String?, @types.Value)],
 ) -> @types.Value raise @types.EngineError {
+  let named = args.iter().any(arg => arg.0 is Some(_))
+  if !named {
+    if args.length() > f.params.length() {
+      raise err("E_ARITY", "too many arguments for " + f.name)
+    }
+    if args.length() < f.params.length() {
+      raise err(
+        "E_ARITY",
+        "missing argument " + f.params[args.length()] + " for " + f.name,
+      )
+    }
+    return (f.callback)(args.map(arg => arg.1))
+  }
+  if args.iter().any(arg => arg.0 is None) {
+    raise err("E_ARITY", "cannot mix named and positional arguments")
+  }
   let slots : Array[@types.Value?] = []
   for _ in f.params {
     slots.push(None)
   }
-  let named = args.iter().any(arg => arg.0 is Some(_))
-  if named && args.iter().any(arg => arg.0 is None) {
-    raise err("E_ARITY", "cannot mix named and positional arguments")
-  }
-  let mut next = 0
   for arg in args {
-    match arg.0 {
-      None => {
-        while next < slots.length() && slots[next] is Some(_) {
-          next = next + 1
-        }
-        if next >= slots.length() {
-          raise err("E_ARITY", "too many arguments for " + f.name)
-        }
-        slots[next] = Some(arg.1)
-        next = next + 1
-      }
-      Some(key) => {
-        let mut index = -1
-        for i, param in f.params {
-          if param == key {
-            index = i
-          }
-        }
-        if index < 0 {
-          raise err("E_ARITY", "unknown parameter: " + key)
-        }
-        if slots[index] is Some(_) {
-          raise err("E_ARITY", "duplicate parameter: " + key)
-        }
-        slots[index] = Some(arg.1)
+    guard arg.0 is Some(key) else {
+      raise err("E_ARITY", "cannot mix named and positional arguments")
+    }
+    let mut index = -1
+    for i, param in f.params {
+      if param == key {
+        index = i
       }
     }
-  }
-  let bound = []
-  for i, slot in slots {
-    match slot {
-      Some(v) => bound.push(v)
-      None =>
-        if named {
-          bound.push(Null)
-        } else {
-          raise err(
-            "E_ARITY",
-            "missing argument " + f.params[i] + " for " + f.name,
-          )
-        }
+    if index < 0 {
+      raise err("E_ARITY", "unknown parameter: " + key)
     }
+    if slots[index] is Some(_) {
+      raise err("E_ARITY", "duplicate parameter: " + key)
+    }
+    slots[index] = Some(arg.1)
   }
-  (f.callback)(bound)
+  (f.callback)(slots.map(slot => slot.unwrap_or(Null)))
 }
 
 ///|

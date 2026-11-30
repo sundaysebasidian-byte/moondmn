@@ -7,7 +7,18 @@ pub struct Model {
   services : Map[String, @xml.Node]
   ids : Map[String, String]
   imports : Array[(String, Model)]
-  priv integer_table_tests : Map[String, @parser.Test]
+  priv input_nodes : Map[String, @xml.Node]
+  priv integer_table_literals : Map[String, @types.Decimal]
+}
+
+///|
+fn drg_name(node : @xml.Node) -> String {
+  let name = node.attr("name")
+  if name == "" {
+    node.attr("id")
+  } else {
+    name
+  }
 }
 
 ///|
@@ -177,6 +188,7 @@ fn load_model(
     }
     imports.push((qualifier, imported))
   }
+  let input_nodes = Map([])
   let decisions = Map([])
   let bkms = Map([])
   let services = Map([])
@@ -193,7 +205,7 @@ fn load_model(
         if declared == "" && id == "" {
           raise @types.fail("E_DMN_ID", "missing name or id")
         }
-        let name = if declared == "" { id } else { declared }
+        let name = drg_name(node)
         if (id != "" && ids.contains(id)) || drg_names.contains(name) {
           raise @types.Failure(
             "E_DUPLICATE",
@@ -206,7 +218,9 @@ fn load_model(
         if id != "" {
           ids[id] = name
         }
-        if node.name == "decision" {
+        if node.name == "inputData" {
+          input_nodes[name] = node
+        } else if node.name == "decision" {
           decisions[name] = node
         } else if node.name == "businessKnowledgeModel" {
           bkms[name] = node
@@ -256,9 +270,18 @@ fn load_model(
       )
     }
   }
-  let integer_table_tests = Map([])
-  collect_integer_table_tests(root, integer_table_tests)
-  { root, decisions, bkms, services, ids, imports, integer_table_tests, }
+  let integer_table_literals = Map([])
+  collect_integer_table_literals(root, integer_table_literals)
+  {
+    root,
+    decisions,
+    bkms,
+    services,
+    ids,
+    imports,
+    input_nodes,
+    integer_table_literals,
+  }
 }
 
 ///|
@@ -284,15 +307,27 @@ pub fn evaluate_decision(
       }
     }
   }
-  for node in model.root.all("inputData") {
-    let key = node.attr("name")
+  for key, node in model.input_nodes {
     if inputs.get(key) is Some(value) {
       inputs[key] = coerce_variable(model, node, value)
     }
   }
   let cache = Map([])
   let visiting = []
-  evaluate_named(model, name, inputs, cache, visiting)
+  let registry = decision_types(model, inputs)
+  evaluate_named(model, name, inputs, cache, visiting, registry)
+}
+
+///|
+fn decision_types(
+  model : Model,
+  inputs : Map[String, @types.Value],
+) -> Map[String, @types.Value] {
+  if inputs.contains("$types") {
+    Map([])
+  } else {
+    type_registry(model)
+  }
 }
 
 ///|
@@ -302,6 +337,7 @@ fn evaluate_named(
   inputs : Map[String, @types.Value],
   cache : Map[String, @types.Value],
   visiting : Array[String],
+  registry : Map[String, @types.Value],
 ) -> @types.Value raise @types.EngineError {
   if cache.get(name) is Some(value) {
     return value
@@ -320,7 +356,7 @@ fn evaluate_named(
   let ctx = inputs.copy()
   import_scope(model, inputs, ctx)
   if !ctx.contains("$types") {
-    ctx["$types"] = Context(type_registry(model))
+    ctx["$types"] = Context(registry.copy())
   }
   for req in decision.all("informationRequirement") {
     for reference in req.children {
@@ -341,7 +377,9 @@ fn evaluate_named(
           }
           ctx[dep] = coerce_variable(model, node, value)
         } else {
-          ctx[dep] = evaluate_named(model, dep, inputs, cache, visiting)
+          ctx[dep] = evaluate_named(
+            model, dep, inputs, cache, visiting, registry,
+          )
         }
       } else if reference.name == "requiredInput" {
         if !inputs.contains(dep) {
@@ -553,14 +591,7 @@ fn check_requirement_target(
   }
   let valid = match reference.name {
     "requiredInput" =>
-      model.root
-      .all("inputData")
-      .iter()
-      .any(node => {
-        let stated = node.attr("name")
-        let actual = if stated == "" { node.attr("id") } else { stated }
-        actual == name && same_id(node)
-      })
+      model.input_nodes.get(name) is Some(node) && same_id(node)
     "requiredDecision" =>
       model.decisions.get(name) is Some(node) && same_id(node)
     "requiredKnowledge" =>
@@ -611,13 +642,7 @@ fn evaluate_service_map(
         raise @types.fail("E_INPUT_MISSING", "missing service input: " + name)
       }
       if kind == "inputData" {
-        let mut found : @xml.Node? = None
-        for data in model.root.all("inputData") {
-          if data.attr("name") == name {
-            found = Some(data)
-          }
-        }
-        match found {
+        match model.input_nodes.get(name) {
           Some(data) =>
             inputs[name] = coerce_variable(model, data, inputs[name])
           None =>
@@ -635,9 +660,10 @@ fn evaluate_service_map(
   let cache = Map([])
   let visiting = []
   let out = Map([])
+  let registry = decision_types(model, inputs)
   for node in service.all("outputDecision") {
     let name = href_id(model, node.attr("href"))
-    out[name] = evaluate_named(model, name, inputs, cache, visiting)
+    out[name] = evaluate_named(model, name, inputs, cache, visiting, registry)
   }
   out
 }
